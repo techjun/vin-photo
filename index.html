@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#ffffff">
+<title>VIN 차량 사진 등록 v2</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f5f7;color:#15171a;font-family:system-ui,-apple-system,"Noto Sans KR",sans-serif}
+main{max-width:680px;margin:auto;padding:16px}h1{font-size:23px;margin:5px 0 15px}.card{background:#fff;padding:17px;border-radius:17px;margin-bottom:13px;box-shadow:0 2px 10px #00000010}
+h2{font-size:17px;margin:0 0 12px}.btn,button{width:100%;border:0;border-radius:12px;padding:15px;font-size:17px;font-weight:750;cursor:pointer}
+.primary{background:#1467dc;color:#fff}.secondary{background:#e8eef6;color:#183552}.stop{background:#333;color:#fff;margin-top:8px}
+input[type=text]{width:100%;padding:14px;border:1px solid #ccd3db;border-radius:11px;font-size:18px;text-transform:uppercase;margin-top:10px}
+#reader{width:100%;margin-top:12px;border-radius:12px;overflow:hidden;background:#111;min-height:0}
+.note{font-size:13px;color:#687382;line-height:1.5}.good{color:#08783e;font-weight:700}.bad{color:#b42318;font-weight:700}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.thumb{position:relative;aspect-ratio:1;border-radius:10px;overflow:hidden;background:#ddd}.thumb img{width:100%;height:100%;object-fit:cover}.thumb button{position:absolute;right:5px;top:5px;width:30px;height:30px;padding:0;border-radius:50%;background:#000c;color:#fff}
+.big{font-size:30px;font-weight:850}.row{display:grid;grid-template-columns:1fr 1fr;gap:9px}.hidden{display:none}
+</style>
+<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+</head>
+<body><main>
+<h1>VIN 차량 사진 등록 v2</h1>
+
+<section class="card">
+<h2>1. VIN 바코드 스캔</h2>
+<button class="primary" id="start">후면카메라로 스캔</button>
+<button class="stop hidden" id="stop">스캔 중지</button>
+<div id="reader"></div>
+<p class="note">Code 39 / Code 128 / QR 등 주요 형식을 대상으로 스캔합니다. VIN은 I, O, Q를 제외한 17자리 형식으로 검증합니다.</p>
+<input type="text" id="vin" maxlength="40" placeholder="또는 VIN 직접 입력">
+<p id="status" class="note">VIN을 스캔하거나 직접 입력하세요.</p>
+</section>
+
+<section class="card">
+<h2>2. 차량 사진</h2>
+<label class="btn secondary" for="photos">+ 사진 촬영 / 선택</label>
+<input class="hidden" id="photos" type="file" accept="image/*" capture="environment" multiple>
+<p><span id="count" class="big">0</span> 장</p>
+<div id="gallery" class="grid"></div>
+</section>
+
+<section class="card">
+<h2>3. 저장</h2>
+<button class="primary" id="save">VIN별 ZIP 저장</button>
+<p class="note">예: KMHXXXXXXXXXXXXXX_001.jpg. 이 테스트 버전은 사진을 서버로 전송하지 않습니다.</p>
+<div class="row">
+<button class="secondary" id="next">다음 차량</button>
+<button class="secondary" id="clear">초기화</button>
+</div>
+</section>
+</main>
+
+<script>
+const $=id=>document.getElementById(id);
+let scanner=null, files=[];
+const formats=[
+ Html5QrcodeSupportedFormats.CODE_39,
+ Html5QrcodeSupportedFormats.CODE_128,
+ Html5QrcodeSupportedFormats.QR_CODE,
+ Html5QrcodeSupportedFormats.CODE_93,
+ Html5QrcodeSupportedFormats.CODABAR
+];
+
+function normalize(s){return (s||"").toUpperCase().replace(/[^A-Z0-9]/g,"")}
+function extractVin(raw){
+ const text=(raw||"").toUpperCase();
+ const matches=text.match(/[A-HJ-NPR-Z0-9]{17}/g);
+ if(matches && matches.length) return matches[0];
+ const c=normalize(text);
+ for(let i=0;i<=c.length-17;i++){
+   const x=c.slice(i,i+17);
+   if(/^[A-HJ-NPR-Z0-9]{17}$/.test(x)) return x;
+ }
+ return "";
+}
+function valid(v){return /^[A-HJ-NPR-Z0-9]{17}$/.test(v)}
+function update(){
+ let v=normalize($("vin").value); $("vin").value=v;
+ if(!v){$("status").className="note";$("status").textContent="VIN을 스캔하거나 직접 입력하세요."}
+ else if(valid(v)){$("status").className="good";$("status").textContent="VIN 확인 완료: "+v}
+ else{$("status").className="bad";$("status").textContent=`현재 ${v.length}자리 — 17자리 VIN을 확인하세요.`}
+}
+$("vin").oninput=update;
+
+async function stopScan(){
+ if(scanner){
+   try{await scanner.stop()}catch(e){}
+   try{await scanner.clear()}catch(e){}
+   scanner=null;
+ }
+ $("start").classList.remove("hidden"); $("stop").classList.add("hidden");
+}
+$("stop").onclick=stopScan;
+
+$("start").onclick=async()=>{
+ if(!window.isSecureContext && location.hostname!=="localhost"){
+   alert("실시간 카메라 스캔은 HTTPS 주소에서 실행해야 합니다. 이 파일을 HTTPS 웹사이트에 올린 뒤 접속해 주세요.");
+   return;
+ }
+ await stopScan();
+ scanner=new Html5Qrcode("reader",{formatsToSupport:formats,verbose:false});
+ $("start").classList.add("hidden"); $("stop").classList.remove("hidden");
+ try{
+   const cams=await Html5Qrcode.getCameras();
+   if(!cams.length) throw new Error("카메라 없음");
+   let cam=cams.find(c=>/back|rear|environment|후면/i.test(c.label)) || cams[cams.length-1];
+   await scanner.start(
+     cam.id,
+     {fps:15,qrbox:(vw,vh)=>({width:Math.min(vw*0.92,520),height:Math.min(vh*0.32,170)}),aspectRatio:1.777778},
+     async(decoded)=>{
+       const v=extractVin(decoded);
+       if(v){
+         $("vin").value=v; update();
+         if(navigator.vibrate) navigator.vibrate(120);
+         await stopScan();
+       }
+     },
+     ()=>{}
+   );
+ }catch(e){
+   await stopScan();
+   alert("카메라 실행에 실패했습니다. 브라우저 카메라 권한과 HTTPS 접속 여부를 확인하세요.");
+ }
+};
+
+$("photos").onchange=e=>{
+ [...e.target.files].filter(f=>f.type.startsWith("image/")).forEach(f=>files.push(f));
+ e.target.value=""; render();
+};
+function render(){
+ $("count").textContent=files.length; $("gallery").innerHTML="";
+ files.forEach((f,i)=>{
+   const d=document.createElement("div");d.className="thumb";
+   const im=document.createElement("img");im.src=URL.createObjectURL(f);
+   const b=document.createElement("button");b.textContent="×";b.onclick=()=>{files.splice(i,1);render()};
+   d.append(im,b);$("gallery").append(d);
+ });
+}
+$("save").onclick=async()=>{
+ const vin=normalize($("vin").value);
+ if(!valid(vin))return alert("정상적인 17자리 VIN이 필요합니다.");
+ if(!files.length)return alert("사진을 1장 이상 촬영하세요.");
+ const zip=new JSZip(),folder=zip.folder(vin);
+ files.forEach((f,i)=>{
+   let ext=(f.name.split(".").pop()||"jpg").replace(/[^a-z0-9]/gi,"").toLowerCase();
+   if(!ext||ext.length>5)ext="jpg";
+   folder.file(`${vin}_${String(i+1).padStart(3,"0")}.${ext}`,f);
+ });
+ const blob=await zip.generateAsync({type:"blob"});
+ const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=`${vin}_photos.zip`;
+ document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),3000);
+};
+function reset(){files=[];$("vin").value="";update();render();stopScan()}
+$("next").onclick=()=>{if(confirm("저장 여부를 확인했습니다. 다음 차량으로 넘어갈까요?"))reset()};
+$("clear").onclick=()=>{if(confirm("VIN과 현재 사진을 모두 지울까요?"))reset()};
+update();render();
+</script>
+</body></html>
